@@ -1,0 +1,545 @@
+Option Explicit
+
+' ============================================================
+'  CONG CU QUET QR - phan dung chung (giao dien tieng Nhat)
+'  Chay macro: MoCuaSo
+'  File goc KHONG bi sua: chi mo de doc (ReadOnly), sheet duoc
+'  sao chep vao file cong cu nay roi moi ghi lot.
+' ============================================================
+
+' ----- CAI DAT (sua neu can) -----
+Public Const POS_ZOKUSEI As Long = 6     ' vi tri truong zokusei trong QR
+Public Const POS_SUNPO As Long = 8       ' vi tri truong sunpo trong QR
+Public Const POS_LOT As Long = 16        ' vi tri truong lot trong QR
+Public Const QR_SEP As String = ""       ' "" = tu dong (Tab , ; | xuong dong, khoang trang)
+Public Const FILL_BAG As Boolean = True  ' True = ghi nuoc san xuat tui vao cot "fukuro no shurui" cua ban sao
+Public Const AUTO_SAVE As Boolean = True ' True = tu luu file cong cu sau moi lan ghi
+Public Const HEADER_SEARCH_ROWS As Long = 20
+Public Const UI_FONT As String = "Meiryo UI"
+
+' Tu mo cua so khi mo file cong cu
+Public Sub Auto_Open()
+    MoCuaSo
+End Sub
+
+Public Sub MoCuaSo()
+    AddButtonsAll
+    frmQR.Show vbModeless
+End Sub
+
+' Dat nut ve man hinh doc QR tren moi sheet (bo qua sheet an)
+Public Sub AddButtonsAll()
+    Dim ws As Worksheet
+    For Each ws In ThisWorkbook.Worksheets
+        If ws.Visible = xlSheetVisible Then AddReturnButton ws
+    Next ws
+End Sub
+
+' Nut dat ngay sau chu cuoi cung o dong 1 (gan dau trang)
+Public Sub AddReturnButton(ws As Worksheet)
+    Dim b As Object, c As Long, lastC As Long, x As Single, e As Single, fs As Single, s As String
+    On Error Resume Next
+    Set b = ws.Buttons("btnQRScreen")
+    On Error GoTo EH
+    lastC = ws.Cells(1, ws.Columns.Count).End(xlToLeft).Column
+    x = 0
+    For c = 1 To lastC
+        s = CellText(ws.Cells(1, c))
+        If s <> "" Then
+            fs = Val(ws.Cells(1, c).Font.Size & "")
+            If fs <= 0 Then fs = 11
+            e = TextWidthPt(s, fs)
+            If e < ws.Cells(1, c).Width Then e = ws.Cells(1, c).Width
+            e = ws.Cells(1, c).Left + e
+            If e > x Then x = e
+        End If
+    Next c
+    x = x + 10
+    If b Is Nothing Then
+        Set b = ws.Buttons.Add(x, ws.Cells(1, 1).Top + 1, 120, 22)
+        b.Name = "btnQRScreen"
+        b.Caption = J("0051 0052 8AAD 53D6 753B 9762 3078")
+        b.OnAction = "MoCuaSo"
+        b.Placement = xlFreeFloating
+    Else
+        b.Left = x
+        b.Top = ws.Cells(1, 1).Top + 1
+    End If
+    Exit Sub
+EH:
+End Sub
+
+' Uoc luong do rong chu (point)
+Public Function TextWidthPt(ByVal s As String, ByVal fs As Single) As Single
+    Dim i As Long, c As Long, w As Single
+    For i = 1 To Len(s)
+        c = AscW(Mid(s, i, 1))
+        If c < 0 Then c = c + 65536
+        If c < 256 Or (c >= &HFF61 And c <= &HFF9F) Then
+            w = w + fs * 0.62
+        Else
+            w = w + fs * 1.05
+        End If
+    Next i
+    TextWidthPt = w
+End Function
+
+' ================= SHEET GHI CHEP (an) =================
+Public Function LOG_SHEET() As String
+    LOG_SHEET = J("8AAD 53D6 8A18 9332")
+End Function
+Public Function KIND_READ() As String
+    KIND_READ = J("8AAD 53D6")
+End Function
+Public Function KIND_ORIG() As String
+    KIND_ORIG = J("5143")
+End Function
+
+Public Function GetLogSheet() As Worksheet
+    Dim ws As Worksheet, h As Variant, i As Long, cur As Object
+    If SheetExists(ThisWorkbook, LOG_SHEET()) Then
+        Set GetLogSheet = ThisWorkbook.Worksheets(LOG_SHEET())
+        Exit Function
+    End If
+    Set cur = ActiveSheet
+    Set ws = ThisWorkbook.Worksheets.Add(After:=ThisWorkbook.Sheets(ThisWorkbook.Sheets.Count))
+    ws.Name = LOG_SHEET()
+    ws.Columns("A:M").NumberFormat = "@"
+    h = Array(J("533A 5206"), J("30B7 30FC 30C8"), J("884C"), J("30ED 30C3 30C8 756A 53F7"), J("888B"), J("5C5E 6027"), J("5BF8 6CD5"), J("65E5 6642"), J("7968 756A"), J("5BA2 5148"), J("30AD 30FC"), J("5143 306E 8A18 8F09"), J("884C 756A"))
+    For i = 0 To UBound(h)
+        ws.Cells(1, i + 1).Value = h(i)
+    Next i
+    ws.Rows(1).Font.Bold = True
+    ws.Visible = xlSheetHidden
+    On Error Resume Next
+    cur.Activate
+    Set GetLogSheet = ws
+End Function
+
+' Dem so lot trong chu ghi san (vd "F1-1-24,26~30" = 6)
+Public Function CountLots(ByVal text As String) As Long
+    Dim t As String, parts As Variant, i As Long, tok As String, p As Long
+    Dim L As String, R As String, a As Long, b As Long, k As Long, ds As String
+    t = text
+    t = Replace(t, J("3001"), Chr(1)): t = Replace(t, ",", Chr(1)): t = Replace(t, J("FF0C"), Chr(1))
+    t = Replace(t, ";", Chr(1)): t = Replace(t, vbLf, Chr(1)): t = Replace(t, J("3000"), Chr(1))
+    t = Replace(t, J("FF5E"), "~"): t = Replace(t, J("301C"), "~")
+    parts = Split(t, Chr(1))
+    For i = 0 To UBound(parts)
+        tok = Trim(parts(i))
+        If tok <> "" Then
+            p = InStr(tok, "~")
+            If p > 0 Then
+                L = Left(tok, p - 1): R = Mid(tok, p + 1)
+                ds = ""
+                For k = Len(L) To 1 Step -1
+                    If Mid(L, k, 1) Like "#" Then ds = Mid(L, k, 1) & ds Else Exit For
+                Next k
+                a = -1: b = -1
+                If ds <> "" And Len(ds) <= 9 Then a = CLng(ds)
+                Do While Len(R) > 0 And (Left(R, 1) = "-" Or Left(R, 1) = "(" Or Left(R, 1) = " ")
+                    R = Mid(R, 2)
+                Loop
+                ds = ""
+                For k = 1 To Len(R)
+                    If Mid(R, k, 1) Like "#" Then ds = ds & Mid(R, k, 1) Else Exit For
+                Next k
+                If ds <> "" And Len(ds) <= 9 Then b = CLng(ds)
+                If a >= 0 And b >= a And b - a < 1000 Then
+                    CountLots = CountLots + (b - a + 1)
+                Else
+                    CountLots = CountLots + 1
+                End If
+            Else
+                CountLots = CountLots + 1
+            End If
+        End If
+    Next i
+End Function
+
+' Chu ghi san co chua dung lot nay khong (bo qua phan "(nuoc)")
+Public Function LotInText(ByVal text As String, ByVal lot As String) As Boolean
+    Dim t As String, parts As Variant, i As Long, tok As String, p As Long
+    t = text
+    t = Replace(t, J("3001"), Chr(1)): t = Replace(t, ",", Chr(1)): t = Replace(t, J("FF0C"), Chr(1))
+    t = Replace(t, " ", Chr(1)): t = Replace(t, J("3000"), Chr(1)): t = Replace(t, ";", Chr(1))
+    t = Replace(t, vbLf, Chr(1))
+    parts = Split(t, Chr(1))
+    For i = 0 To UBound(parts)
+        tok = parts(i)
+        p = InStr(tok, "("): If p > 1 Then tok = Left(tok, p - 1)
+        p = InStr(tok, J("FF08")): If p > 1 Then tok = Left(tok, p - 1)
+        If N(tok) <> "" And N(tok) = N(lot) Then LotInText = True: Exit Function
+    Next i
+End Function
+
+' Tach lot "F125627272-1-7" -> pre "F125627272-1-", so 7. Khong tach duoc -> so = -1
+Public Sub SplitLot(ByVal lot As String, ByRef pre As String, ByRef num As Long)
+    Dim p As Long, s As String
+    p = InStrRev(lot, "-")
+    num = -1: pre = lot
+    If p = 0 Then Exit Sub
+    s = Mid(lot, p + 1)
+    If s = "" Or Len(s) > 9 Then Exit Sub
+    If s Like "*[!0-9]*" Then Exit Sub
+    If Len(s) > 1 And Left(s, 1) = "0" Then Exit Sub
+    pre = Left(lot, p)
+    num = CLng(s)
+End Sub
+
+' Gop lot: so lien nhau + cung nuoc -> "F125627272-1-(1~10)(Taiwan)"
+Public Function CompressLots(lots() As String, bags() As String, ByVal n As Long) As String
+    Dim pre() As String, num() As Long, i As Long, jj As Long, out As String, tok As String
+    Dim ts As String, tl As Long, tb As String, tp As String
+    If n = 0 Then Exit Function
+    ReDim pre(1 To n): ReDim num(1 To n)
+    For i = 1 To n
+        SplitLot lots(i), pre(i), num(i)
+    Next i
+    ' sap xep theo (pre, nuoc, so)
+    For i = 2 To n
+        jj = i
+        Do While jj > 1
+            If LotGreater(pre(jj - 1), bags(jj - 1), num(jj - 1), pre(jj), bags(jj), num(jj)) Then
+                ts = lots(jj): lots(jj) = lots(jj - 1): lots(jj - 1) = ts
+                tb = bags(jj): bags(jj) = bags(jj - 1): bags(jj - 1) = tb
+                tp = pre(jj): pre(jj) = pre(jj - 1): pre(jj - 1) = tp
+                tl = num(jj): num(jj) = num(jj - 1): num(jj - 1) = tl
+                jj = jj - 1
+            Else
+                Exit Do
+            End If
+        Loop
+    Next i
+    i = 1
+    Do While i <= n
+        jj = i
+        If num(i) >= 0 Then
+            Do While jj < n
+                If pre(jj + 1) = pre(i) And bags(jj + 1) = bags(i) And num(jj + 1) = num(jj) + 1 Then
+                    jj = jj + 1
+                Else
+                    Exit Do
+                End If
+            Loop
+        End If
+        If jj = i Then
+            tok = lots(i)
+        Else
+            tok = pre(i) & "(" & num(i) & "~" & num(jj) & ")"
+        End If
+        If bags(i) <> "" Then tok = tok & "(" & bags(i) & ")"
+        out = out & IIf(out = "", "", J("3001")) & tok
+        i = jj + 1
+    Loop
+    CompressLots = out
+End Function
+
+Private Function LotGreater(ByVal p1 As String, ByVal b1 As String, ByVal n1 As Long, _
+                            ByVal p2 As String, ByVal b2 As String, ByVal n2 As Long) As Boolean
+    If p1 <> p2 Then LotGreater = (p1 > p2): Exit Function
+    If b1 <> b2 Then LotGreater = (b1 > b2): Exit Function
+    LotGreater = (n1 > n2)
+End Function
+
+' Noi san xuat tui: trong = Nhat (nihon)
+Public Function BagName(ByVal v As Variant) As String
+    BagName = Trim(CStr(v))
+    If BagName = "" Then BagName = J("65E5 672C")
+End Function
+
+' Ghi nuoc vao cot fukuro no shurui (noi them neu khac)
+Public Sub AddBag(c As Range, ByVal bag As String)
+    Dim cur As String
+    cur = Trim(CellText(c))
+    If cur = "" Then
+        c.Value = bag
+    ElseIf InStr(cur, bag) = 0 Then
+        c.Value = cur & J("30FB") & bag
+    End If
+End Sub
+
+Public Function J(ByVal hx As String) As String
+    Dim p As Variant, i As Long
+    p = Split(hx, " ")
+    For i = 0 To UBound(p)
+        J = J & ChrW(CLng("&H" & p(i)))
+    Next i
+End Function
+
+' Mo file (neu chua mo thi mo ReadOnly). openedHere = True neu macro tu mo
+Public Function OpenWb(ByVal p As String, ByRef openedHere As Boolean) As Workbook
+    Dim wb As Workbook
+    openedHere = False
+    For Each wb In Workbooks
+        If StrComp(wb.FullName, p, vbTextCompare) = 0 Then
+            Set OpenWb = wb
+            Exit Function
+        End If
+    Next wb
+    Set OpenWb = Workbooks.Open(p, UpdateLinks:=False, ReadOnly:=True, AddToMru:=False)
+    openedHere = True
+End Function
+
+Public Function FileExists(ByVal p As String) As Boolean
+    If p = "" Then Exit Function
+    On Error Resume Next
+    FileExists = (Dir(p) <> "")
+    On Error GoTo 0
+End Function
+
+' Ten sheet chua ban sao file hang loi trong file cong cu
+Public Function DEF_SHEET() As String
+    DEF_SHEET = J("4E0D 826F 54C1 30EA 30B9 30C8")
+End Function
+
+' Tim dong tieu de cua sheet hang loi (co cot lot, sunpo, zokusei)
+Public Function DefectHeaderRow(ws As Worksheet) As Long
+    Dim r As Long
+    For r = 1 To HEADER_SEARCH_ROWS
+        If FindColInRow(ws, J("30ED 30C3 30C8 756A 53F7"), r, False) > 0 And FindColInRow(ws, J("5BF8 6CD5"), r, False) > 0 _
+           And FindColInRow(ws, J("5C5E 6027"), r, False) > 0 Then
+            DefectHeaderRow = r
+            Exit Function
+        End If
+    Next r
+End Function
+
+' Chep sheet hang loi tu file goc vao file cong cu (ten DEF_SHEET). Tra ve "" neu OK
+Public Function CopyDefectSheet(ByVal p As String) As String
+    Dim wbDef As Workbook, openedHere As Boolean, ws As Worksheet, wsSrc As Worksheet
+    Dim hr As Long, cDone As Long
+
+    If Not FileExists(p) Then
+        CopyDefectSheet = J("4E0D 826F 54C1 30EA 30B9 30C8 306E 30D5 30A1 30A4 30EB 304C 898B 3064 304B 308A 307E 305B 3093 3002")
+        Exit Function
+    End If
+    On Error GoTo EH
+    Application.ScreenUpdating = False
+    Application.DisplayAlerts = False
+    Set wbDef = OpenWb(p, openedHere)
+    For Each ws In wbDef.Worksheets
+        If DefectHeaderRow(ws) > 0 Then Set wsSrc = ws: Exit For
+    Next ws
+    If wsSrc Is Nothing Then
+        If openedHere Then wbDef.Close SaveChanges:=False
+        Application.DisplayAlerts = True
+        Application.ScreenUpdating = True
+        CopyDefectSheet = J("4E0D 826F 54C1 30EA 30B9 30C8 306B 898B 51FA 3057 FF08 54C1 756A 5C5E 6027 30FB 5BF8 6CD5 30FB 30ED 30C3 30C8 756A 53F7 FF09 304C 3042 308A 307E 305B 3093 3002")
+        Exit Function
+    End If
+    If SheetExists(ThisWorkbook, DEF_SHEET()) Then ThisWorkbook.Worksheets(DEF_SHEET()).Delete
+    wsSrc.Copy After:=ThisWorkbook.Sheets(ThisWorkbook.Sheets.Count)
+    Set ws = ThisWorkbook.Sheets(ThisWorkbook.Sheets.Count)
+    ws.Name = DEF_SHEET()
+    If openedHere Then wbDef.Close SaveChanges:=False
+
+    ' them cot yomitori o cuoi dong tieu de
+    hr = DefectHeaderRow(ws)
+    cDone = FindColInRow(ws, J("8AAD 53D6"), hr, True)
+    If cDone = 0 Then
+        cDone = ws.Cells(hr, ws.Columns.Count).End(xlToLeft).Column + 1
+        ws.Cells(hr, cDone).Value = J("8AAD 53D6")
+        ws.Cells(hr, cDone).Font.Bold = True
+        ws.Cells(hr, cDone).HorizontalAlignment = xlCenter
+        ws.Columns(cDone).ColumnWidth = 6
+    End If
+    Application.DisplayAlerts = True
+    Application.ScreenUpdating = True
+    Exit Function
+EH:
+    Application.DisplayAlerts = True
+    Application.ScreenUpdating = True
+    CopyDefectSheet = J("4E0D 826F 54C1 30EA 30B9 30C8 306E 30B3 30D4 30FC 3067 30A8 30E9 30FC 003A 0020") & Err.Description
+End Function
+
+' Doc sheet hang loi trong file cong cu. Key = zokusei|sunpo|lot -> Array(hinban, fukuro gensankoku, dong)
+Public Function LoadDefectsFromSheet(defects As Object, ByRef wsD As Worksheet, ByRef cDone As Long, ByRef nDone As Long) As String
+    Dim hr As Long, r As Long, cHb As Long, cZ As Long, cS As Long, cL As Long, cG As Long, lastR As Long
+    Dim k As String, hb As String, bag As String
+
+    nDone = 0
+    If Not SheetExists(ThisWorkbook, DEF_SHEET()) Then
+        LoadDefectsFromSheet = J("4E0D 826F 54C1 30EA 30B9 30C8 304C 307E 3060 53D6 308A 8FBC 307E 308C 3066 3044 307E 305B 3093 3002 300C 53C2 7167 002E 002E 002E 300D 3067 30D5 30A1 30A4 30EB 3092 9078 629E 3057 3066 304F 3060 3055 3044 3002")
+        Exit Function
+    End If
+    Set wsD = ThisWorkbook.Worksheets(DEF_SHEET())
+    hr = DefectHeaderRow(wsD)
+    If hr = 0 Then
+        LoadDefectsFromSheet = J("4E0D 826F 54C1 30EA 30B9 30C8 306B 898B 51FA 3057 FF08 54C1 756A 5C5E 6027 30FB 5BF8 6CD5 30FB 30ED 30C3 30C8 756A 53F7 FF09 304C 3042 308A 307E 305B 3093 3002")
+        Exit Function
+    End If
+    cHb = FindColInRow(wsD, J("54C1 756A"), hr, True)
+    cZ = FindColInRow(wsD, J("5C5E 6027"), hr, False)
+    cS = FindColInRow(wsD, J("5BF8 6CD5"), hr, False)
+    cL = FindColInRow(wsD, J("30ED 30C3 30C8 756A 53F7"), hr, False)
+    cG = FindColInRow(wsD, J("888B 539F 7523 56FD"), hr, False)
+    cDone = FindColInRow(wsD, J("8AAD 53D6"), hr, True)
+    If cDone = 0 Then
+        cDone = wsD.Cells(hr, wsD.Columns.Count).End(xlToLeft).Column + 1
+        wsD.Cells(hr, cDone).Value = J("8AAD 53D6")
+        wsD.Cells(hr, cDone).Font.Bold = True
+    End If
+    lastR = LastRow(wsD)
+    For r = hr + 1 To lastR
+        If N(wsD.Cells(r, cL).Value) <> "" Then
+            k = MakeKey(wsD.Cells(r, cZ).Value, wsD.Cells(r, cS).Value, wsD.Cells(r, cL).Value)
+            If Not defects.Exists(k) Then
+                hb = "": bag = ""
+                If cHb > 0 Then hb = CellText(wsD.Cells(r, cHb))
+                If cG > 0 Then bag = CellText(wsD.Cells(r, cG))
+                defects.Add k, Array(hb, bag, r)
+            End If
+            If N(wsD.Cells(r, cDone).Value) <> "" Then nDone = nDone + 1
+        End If
+    Next r
+    If defects.Count = 0 Then
+        LoadDefectsFromSheet = J("4E0D 826F 54C1 30EA 30B9 30C8 306B 30C7 30FC 30BF 304C 3042 308A 307E 305B 3093 3002")
+    End If
+End Function
+
+' Danh dau sumi va an dong (khong xoa)
+Public Sub MarkDone(wsD As Worksheet, ByVal r As Long, ByVal cDone As Long)
+    If wsD Is Nothing Or r < 1 Or cDone < 1 Then Exit Sub
+    wsD.Cells(r, cDone).Value = J("6E08")
+    wsD.Cells(r, cDone).HorizontalAlignment = xlCenter
+    wsD.Rows(r).Hidden = True
+End Sub
+
+' Hinmoku (vd 9003-PFAHG-DSR) co khop voi hinban + zokusei (PFAHGDSR) khong. Bo qua dau "-"
+Public Function HinmokuMatch(ByVal hin As Variant, ByVal hinban As String, ByVal zok As String) As Boolean
+    Dim h As String, z As String
+    h = NZ(hin): z = NZ(zok)
+    If h = "" Or z = "" Then Exit Function
+    If h = z Then
+        HinmokuMatch = True
+    ElseIf NZ(hinban) <> "" Then
+        HinmokuMatch = (h = NZ(hinban) & z)
+    Else
+        HinmokuMatch = (Right(h, Len(z)) = z)
+    End If
+End Function
+
+' Chuan hoa zokusei / hinmoku: PFAHG-DSR = PFAHGDSR = pfahg dsr
+Public Function NZ(ByVal v As Variant) As String
+    Dim s As String
+    s = N(v)
+    s = Replace(s, "-", "")
+    s = Replace(s, " ", "")
+    s = Replace(s, "_", "")
+    NZ = s
+End Function
+
+' Tach ma QR thanh 3 truong
+Public Function SplitQR(ByVal s As String, ByRef z As String, ByRef d As String, ByRef lot As String) As Boolean
+    Dim sep As String, parts As Variant, clean() As String, i As Long, k As Long, need As Long
+
+    s = Replace(s, vbCr, vbLf)
+    Do While Right(s, 1) = vbLf
+        s = Left(s, Len(s) - 1)
+    Loop
+    If QR_SEP <> "" Then
+        sep = QR_SEP
+    ElseIf InStr(s, vbTab) > 0 Then
+        sep = vbTab
+    ElseIf InStr(s, vbLf) > 0 Then
+        sep = vbLf
+    ElseIf InStr(s, ",") > 0 Then
+        sep = ","
+    ElseIf InStr(s, ";") > 0 Then
+        sep = ";"
+    ElseIf InStr(s, "|") > 0 Then
+        sep = "|"
+    Else
+        s = Replace(s, J("3000"), " ")
+        Do While InStr(s, "  ") > 0
+            s = Replace(s, "  ", " ")
+        Loop
+        sep = " "
+    End If
+
+    ' giu nguyen vi tri truong (ke ca truong rong)
+    parts = Split(Trim(s), sep)
+    k = UBound(parts) + 1
+    ReDim clean(0 To k)
+    For i = 0 To UBound(parts)
+        clean(i + 1) = Trim(parts(i))
+    Next i
+
+    need = POS_ZOKUSEI
+    If POS_SUNPO > need Then need = POS_SUNPO
+    If POS_LOT > need Then need = POS_LOT
+    If k < need Then Exit Function
+
+    z = clean(POS_ZOKUSEI)
+    d = clean(POS_SUNPO)
+    lot = clean(POS_LOT)
+    If z = "" Or d = "" Or lot = "" Then Exit Function
+    SplitQR = True
+End Function
+
+Public Function MakeKey(ByVal z As Variant, ByVal d As Variant, ByVal lot As Variant) As String
+    MakeKey = NZ(z) & "|" & NS(d) & "|" & N(lot)
+End Function
+
+' Chuan hoa sunpo: 10x12x10 = 10X12X10 = 10 nhan 12 nhan 10 = 10X12X10MT
+Public Function NS(ByVal v As Variant) As String
+    Dim s As String
+    s = N(v)
+    s = Replace(s, ChrW(&HD7), "X")
+    s = Replace(s, "*", "X")
+    s = Replace(s, " ", "")
+    If Right(s, 2) = "MT" Then s = Left(s, Len(s) - 2)
+    NS = s
+End Function
+
+' Chuan hoa: bo khoang trang, chu hoa, toan goc -> ban goc
+Public Function N(ByVal v As Variant) As String
+    Dim s As String
+    If IsError(v) Or IsEmpty(v) Then Exit Function
+    s = CStr(v)
+    s = Replace(s, J("3000"), " ")
+    On Error Resume Next
+    s = StrConv(s, vbNarrow)
+    On Error GoTo 0
+    N = UCase(Trim(s))
+End Function
+
+Public Function CellText(c As Range) As String
+    If IsError(c.Value) Then Exit Function
+    CellText = CStr(c.Value)
+End Function
+
+' Tim cot theo tieu de trong 1 dong. exact=True: phai trung hoan toan
+Public Function FindColInRow(ws As Worksheet, ByVal header As String, ByVal r As Long, ByVal exact As Boolean) As Long
+    Dim c As Long, lastC As Long, h As String
+    If r < 1 Then Exit Function
+    h = N(header)
+    lastC = ws.Cells(r, ws.Columns.Count).End(xlToLeft).Column
+    For c = 1 To lastC
+        If N(ws.Cells(r, c).Value) = h Then
+            FindColInRow = c
+            Exit Function
+        End If
+    Next c
+    If exact Then Exit Function
+    For c = 1 To lastC
+        If InStr(N(ws.Cells(r, c).Value), h) > 0 Then
+            FindColInRow = c
+            Exit Function
+        End If
+    Next c
+End Function
+
+Public Function LastRow(ws As Worksheet) As Long
+    Dim c As Range
+    Set c = ws.Cells.Find(What:="*", LookIn:=xlFormulas, SearchOrder:=xlByRows, SearchDirection:=xlPrevious)
+    If c Is Nothing Then LastRow = 0 Else LastRow = c.Row
+End Function
+
+Public Function SheetExists(wb As Workbook, ByVal nm As String) As Boolean
+    Dim ws As Object
+    For Each ws In wb.Sheets
+        If StrComp(ws.Name, nm, vbTextCompare) = 0 Then SheetExists = True: Exit Function
+    Next ws
+End Function
