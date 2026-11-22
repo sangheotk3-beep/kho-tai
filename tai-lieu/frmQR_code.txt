@@ -1,0 +1,962 @@
+Option Explicit
+
+' ============================================================
+'  CUA SO QUET QR  (dan toan bo code nay vao UserForm ten frmQR)
+' ============================================================
+
+Private WithEvents btnSrc As MSForms.CommandButton
+Private WithEvents btnDef As MSForms.CommandButton
+Private WithEvents btnStart As MSForms.CommandButton
+Private WithEvents btnClose As MSForms.CommandButton
+Private WithEvents btnSession As MSForms.CommandButton
+Private WithEvents btnDoneList As MSForms.CommandButton
+Private WithEvents btnSearch As MSForms.CommandButton
+Private WithEvents cboZ As MSForms.ComboBox
+Private WithEvents txtQR As MSForms.TextBox
+Private txtSrc As MSForms.TextBox
+Private txtDef As MSForms.TextBox
+Private WithEvents cboSheet As MSForms.ComboBox
+Private WithEvents lstLog As MSForms.ListBox
+Private cboS As MSForms.ComboBox
+Private lblMsg As MSForms.Label
+Private lblTarget As MSForms.Label
+Private lblDefInfo As MSForms.Label
+Private lblCount As MSForms.Label
+Private lblListTitle As MSForms.Label
+Private lblZ As MSForms.Label
+Private lblS As MSForms.Label
+
+Private wsT As Worksheet          ' ban sao sheet ngay
+Private wsD As Worksheet          ' sheet furyohin list
+Private wsL As Worksheet          ' sheet yomitori kiroku (an)
+Private cDone As Long
+Private defects As Object         ' key -> Array(hinban, nuoc, dong trong wsD)
+Private logDict As Object         ' key -> so dong trong yomitori kiroku (da doc, moi sheet)
+Private origDict As Object        ' "sheet|dong" -> chu ghi san ban dau
+Private cntDict As Object         ' "sheet|dong" -> so lot da ghi bang QR
+Private tHr As Long, cHin As Long, cSun As Long, cShip As Long, cLot As Long, cBag As Long
+Private cDen As Long, cGyo As Long, cKyaku As Long, cQty As Long, lastData As Long
+Private buf As String
+Private nOK As Long, nNG As Long, nNone As Long, nDup As Long
+Private colW(0 To 8) As Single
+Private session As Collection
+Private loading As Boolean
+Private listMode As Integer       ' 0 = lan doc nay, 1 = tim kiem nyuryoku-zumi
+
+Private Const LIST_FONT_SIZE As Single = 10
+
+' ---------------- Giao dien ----------------
+Private Sub UserForm_Initialize()
+    Dim x As MSForms.Label
+
+    Me.Caption = J("0051 0052 8AAD 53D6 0020 FF0D 0020 51FA 8377 3059 308B 30ED 30C3 30C8 8A18 5165")
+    Me.Width = 700
+    Me.Height = 580
+    Set session = New Collection
+    loading = True
+
+    AddLbl J("51FA 8377 4E0D 53EF 4E00 89A7 FF08 5143 FF09 003A"), 6, 9, 130, 16
+    Set txtSrc = AddTxt(140, 6, 440, 20)
+    txtSrc.Locked = True
+    Set btnSrc = AddBtn(J("53C2 7167 002E 002E 002E"), 586, 5, 96, 22)
+
+    AddLbl J("30B7 30FC 30C8 FF08 65E5 4ED8 FF09 003A"), 6, 35, 130, 16
+    Set cboSheet = AddCbo(140, 32, 230)
+
+    AddLbl J("4E0D 826F 54C1 30EA 30B9 30C8 FF08 5143 FF09 003A"), 6, 61, 130, 16
+    Set txtDef = AddTxt(140, 58, 440, 20)
+    txtDef.Locked = True
+    Set btnDef = AddBtn(J("53C2 7167 002E 002E 002E"), 586, 57, 96, 22)
+    Set lblDefInfo = AddLbl("", 140, 81, 540, 14)
+    lblDefInfo.ForeColor = RGB(90, 90, 90)
+
+    Set btnStart = AddBtn(J("5143 304B 3089 66F4 65B0 30FB 4F5C 308A 76F4 3059"), 140, 100, 230, 26)
+    Set lblTarget = AddLbl(J("30B3 30D4 30FC 5148 003A 0020 FF08 672A 4F5C 6210 FF09"), 380, 107, 300, 16)
+
+    Set x = AddLbl(J("0051 0052 8AAD 53D6 003A"), 6, 146, 130, 20)
+    x.Font.Size = 14: x.Font.Bold = True
+    Set txtQR = AddTxt(140, 138, 542, 32)
+    With txtQR
+        .Font.Size = 16
+        .TabKeyBehavior = True
+        .EnterKeyBehavior = False
+        .Enabled = False
+        .BackColor = RGB(255, 255, 210)
+    End With
+
+    Set lblMsg = AddLbl(J("30B7 30FC 30C8 FF08 65E5 4ED8 FF09 3092 9078 629E 3059 308B 3068 8AAD 53D6 3092 958B 59CB 3057 307E 3059 3002"), 6, 178, 676, 62)
+    With lblMsg
+        .Font.Size = 11: .Font.Bold = True: .WordWrap = True
+        .BorderStyle = fmBorderStyleSingle
+        .BackColor = RGB(240, 240, 240)
+    End With
+
+    ' thanh cong cu cua listbox
+    Set btnSession = AddBtn(J("4ECA 56DE 306E 8AAD 53D6"), 6, 248, 80, 22)
+    Set btnDoneList = AddBtn(J("5165 529B 6E08 307F"), 90, 248, 80, 22)
+    Set lblZ = AddLbl(J("5C5E 6027"), 182, 252, 30, 16)
+    Set cboZ = AddCbo(212, 249, 150)
+    Set lblS = AddLbl(J("30B5 30A4 30BA"), 370, 252, 40, 16)
+    Set cboS = AddCbo(410, 249, 150)
+    Set btnSearch = AddBtn(J("691C 7D22"), 568, 248, 60, 22)
+    btnSearch.Font.Bold = True
+    Set lblListTitle = AddLbl("", 6, 274, 676, 14)
+    lblListTitle.ForeColor = RGB(60, 60, 140)
+    ShowFilter False
+
+    Set lstLog = Me.Controls.Add("Forms.ListBox.1")
+    With lstLog
+        .Left = 6: .Top = 290: .Width = 676: .Height = 214
+        .ColumnCount = 9
+        .Font.Name = UI_FONT: .Font.Size = LIST_FONT_SIZE
+    End With
+    ShowSession
+
+    Set lblCount = AddLbl("", 6, 514, 570, 16)
+    Set btnClose = AddBtn(J("9589 3058 308B"), 586, 510, 96, 24)
+
+    ' nho duong dan lan truoc
+    txtDef.Text = GetSetting("QRKiemTra", "Cfg", "DefectPath", "")
+    txtSrc.Text = GetSetting("QRKiemTra", "Cfg", "SrcPath", "")
+    If FileExists(txtSrc.Text) Then FillSheets
+    If cboSheet.ListCount = 0 Then FillFromCopies
+    UpdateDefInfo
+    UpdateCount
+    loading = False
+
+    ' mo lai: tiep tuc sheet ngay lan truoc
+    Dim i As Long, last As String
+    last = GetSetting("QRKiemTra", "Cfg", "LastSheet", "")
+    If last <> "" Then
+        For i = 0 To cboSheet.ListCount - 1
+            If cboSheet.List(i) = last Then cboSheet.ListIndex = i: Exit For
+        Next i
+    End If
+    If cboSheet.ListIndex < 0 And Not SheetExists(ThisWorkbook, DEF_SHEET()) Then
+        ShowMsg J("6700 521D 306B 300C 53C2 7167 002E 002E 002E 300D 3067 51FA 8377 4E0D 53EF 4E00 89A7 3068 4E0D 826F 54C1 30EA 30B9 30C8 3092 9078 629E 3057 3066 304F 3060 3055 3044 3002"), 0
+    End If
+End Sub
+
+' Khong mo duoc file goc -> liet ke cac ban sao da co trong file cong cu
+Private Sub FillFromCopies()
+    Dim ws As Worksheet, r As Long
+    For Each ws In ThisWorkbook.Worksheets
+        If ws.Visible = xlSheetVisible And ws.Name <> DEF_SHEET() And ws.Name <> LOG_SHEET() Then
+            For r = 1 To HEADER_SEARCH_ROWS
+                If FindColInRow(ws, J("54C1 76EE"), r, True) > 0 And FindColInRow(ws, J("51FA 8377 3059 308B 30ED 30C3 30C8"), r, False) > 0 Then
+                    cboSheet.AddItem ws.Name
+                    Exit For
+                End If
+            Next r
+        End If
+    Next ws
+End Sub
+
+Private Sub UserForm_Activate()
+    FocusQR
+End Sub
+
+' Dong cua so -> tu luu
+Private Sub UserForm_QueryClose(Cancel As Integer, CloseMode As Integer)
+    If AUTO_SAVE Then SaveTool
+End Sub
+
+' Con tro luon o o quet QR
+Private Sub FocusQR()
+    On Error Resume Next
+    If txtQR.Enabled And txtQR.Visible Then txtQR.SetFocus
+End Sub
+
+Private Sub lstLog_Click()
+    FocusQR
+End Sub
+
+' Chon ngay -> bat dau doc ngay (co ban sao thi ghi tiep, chua co thi sao chep)
+Private Sub cboSheet_Change()
+    If loading Then Exit Sub
+    If cboSheet.ListIndex < 0 Then Exit Sub
+    StartSheet cboSheet.Value, 0
+End Sub
+
+Private Function AddLbl(ByVal cap As String, ByVal l As Single, ByVal t As Single, ByVal w As Single, ByVal h As Single) As MSForms.Label
+    Dim x As MSForms.Label
+    Set x = Me.Controls.Add("Forms.Label.1")
+    x.Caption = cap: x.Left = l: x.Top = t: x.Width = w: x.Height = h
+    x.Font.Name = UI_FONT: x.Font.Size = 10
+    Set AddLbl = x
+End Function
+
+Private Function AddTxt(ByVal l As Single, ByVal t As Single, ByVal w As Single, ByVal h As Single) As MSForms.TextBox
+    Dim x As MSForms.TextBox
+    Set x = Me.Controls.Add("Forms.TextBox.1")
+    x.Left = l: x.Top = t: x.Width = w: x.Height = h
+    x.Font.Name = UI_FONT: x.Font.Size = 10
+    Set AddTxt = x
+End Function
+
+Private Function AddBtn(ByVal cap As String, ByVal l As Single, ByVal t As Single, ByVal w As Single, ByVal h As Single) As MSForms.CommandButton
+    Dim x As MSForms.CommandButton
+    Set x = Me.Controls.Add("Forms.CommandButton.1")
+    x.Caption = cap: x.Left = l: x.Top = t: x.Width = w: x.Height = h
+    x.Font.Name = UI_FONT: x.Font.Size = 10
+    Set AddBtn = x
+End Function
+
+Private Function AddCbo(ByVal l As Single, ByVal t As Single, ByVal w As Single) As MSForms.ComboBox
+    Dim x As MSForms.ComboBox
+    Set x = Me.Controls.Add("Forms.ComboBox.1")
+    x.Left = l: x.Top = t: x.Width = w: x.Height = 20
+    x.Style = fmStyleDropDownList
+    x.Font.Name = UI_FONT: x.Font.Size = 10
+    Set AddCbo = x
+End Function
+
+' ---------------- Chon file ----------------
+Private Sub btnSrc_Click()
+    Dim f As Variant
+    f = Application.GetOpenFilename("Excel (*.xls*),*.xls*", , J("51FA 8377 4E0D 53EF 4E00 89A7 FF08 5143 30D5 30A1 30A4 30EB FF09 3092 9078 629E"))
+    If VarType(f) = vbBoolean Then Exit Sub
+    If StrComp(CStr(f), ThisWorkbook.FullName, vbTextCompare) = 0 Then
+        ShowMsg J("3053 306E 30C4 30FC 30EB 30D5 30A1 30A4 30EB 81EA 4F53 306F 9078 629E 3067 304D 307E 305B 3093 3002"), 2
+        Exit Sub
+    End If
+    txtSrc.Text = CStr(f)
+    SaveSetting "QRKiemTra", "Cfg", "SrcPath", txtSrc.Text
+    FillSheets
+    txtQR.Enabled = False
+    ShowMsg J("30B7 30FC 30C8 FF08 65E5 4ED8 FF09 3092 9078 629E 3059 308B 3068 8AAD 53D6 3092 958B 59CB 3057 307E 3059 3002"), 0
+End Sub
+
+' Chon file hang loi -> chep ngay vao sheet furyohin list trong file cong cu
+Private Sub btnDef_Click()
+    Dim f As Variant, e As String, d As Object, w As Worksheet, cd As Long, nd As Long, r As Long, lg As Worksheet, tmp As Variant
+    f = Application.GetOpenFilename("Excel (*.xls*),*.xls*", , J("4E0D 826F 54C1 30EA 30B9 30C8 FF08 5143 30D5 30A1 30A4 30EB FF09 3092 9078 629E"))
+    If VarType(f) = vbBoolean Then Exit Sub
+    If StrComp(CStr(f), ThisWorkbook.FullName, vbTextCompare) = 0 Then
+        ShowMsg J("3053 306E 30C4 30FC 30EB 30D5 30A1 30A4 30EB 81EA 4F53 306F 9078 629E 3067 304D 307E 305B 3093 3002"), 2
+        Exit Sub
+    End If
+    If SheetExists(ThisWorkbook, DEF_SHEET()) Then
+        If MsgBox(J("300C") & DEF_SHEET() & J("300D 30B7 30FC 30C8 304C 65E2 306B 3042 308A 307E 3059 3002") & vbLf & vbLf & _
+                  J("65B0 3057 3044 30D5 30A1 30A4 30EB 3067 7F6E 304D 63DB 3048 307E 3059 304B FF1F") & vbLf & _
+                  J("FF08 8AAD 53D6 8A18 9332 306B 3042 308B 30ED 30C3 30C8 306F 3001 518D 5EA6 300C 6E08 300D 306B 3057 3066 975E 8868 793A 306B 3057 307E 3059 FF09"), _
+                  vbYesNo + vbQuestion, J("4E0D 826F 54C1 30EA 30B9 30C8")) <> vbYes Then Exit Sub
+    End If
+    ShowMsg J("4E0D 826F 54C1 30EA 30B9 30C8 3092 30B3 30D4 30FC 3057 3066 3044 307E 3059 002E 002E 002E"), 0
+    DoEvents
+    e = CopyDefectSheet(CStr(f))
+    If e <> "" Then ShowMsg e, 2: Exit Sub
+
+    ' danh dau lai sumi theo sheet yomitori kiroku
+    Set d = CreateObject("Scripting.Dictionary")
+    If LoadDefectsFromSheet(d, w, cd, nd) = "" And SheetExists(ThisWorkbook, LOG_SHEET()) Then
+        Set lg = ThisWorkbook.Worksheets(LOG_SHEET())
+        Application.ScreenUpdating = False
+        For r = 2 To LastRow(lg)
+            If CellText(lg.Cells(r, 1)) = KIND_READ() Then
+                If d.Exists(CellText(lg.Cells(r, 11))) Then
+                    tmp = d(CellText(lg.Cells(r, 11)))
+                    MarkDone w, CLng(tmp(2)), cd
+                End If
+            End If
+        Next r
+        Application.ScreenUpdating = True
+    End If
+
+    AddReturnButton ThisWorkbook.Worksheets(DEF_SHEET())
+    txtDef.Text = CStr(f)
+    SaveSetting "QRKiemTra", "Cfg", "DefectPath", txtDef.Text
+    Set defects = Nothing
+    Set wsD = Nothing
+    txtQR.Enabled = False
+    If AUTO_SAVE Then SaveTool
+    UpdateDefInfo
+    ShowMsg J("4E0D 826F 54C1 30EA 30B9 30C8 3092 53D6 308A 8FBC 307F 307E 3057 305F 3002 30B7 30FC 30C8 FF08 65E5 4ED8 FF09 3092 9078 629E 3057 3066 304F 3060 3055 3044 3002"), 1
+    If cboSheet.ListIndex >= 0 Then StartSheet cboSheet.Value, 0
+End Sub
+
+Private Sub UpdateDefInfo()
+    Dim d As Object, w As Worksheet, cd As Long, nd As Long, e As String
+    If Not SheetExists(ThisWorkbook, DEF_SHEET()) Then
+        lblDefInfo.Caption = J("203B 0020 4E0D 826F 54C1 30EA 30B9 30C8 306F 672A 53D6 8FBC 3067 3059")
+        Exit Sub
+    End If
+    Set d = CreateObject("Scripting.Dictionary")
+    e = LoadDefectsFromSheet(d, w, cd, nd)
+    If e <> "" Then
+        lblDefInfo.Caption = e
+    Else
+        lblDefInfo.Caption = J("53D6 8FBC 6E08 307F 003A 0020 30B7 30FC 30C8 300C") & DEF_SHEET() & J("300D 0020") & d.Count & J("4EF6 FF08 6E08 003A 0020") & nd & J("4EF6 FF09")
+    End If
+End Sub
+
+Private Sub FillSheets()
+    Dim wb As Workbook, opened As Boolean, ws As Object, oldLoading As Boolean
+    oldLoading = loading
+    loading = True
+    cboSheet.Clear
+    On Error GoTo EH
+    Application.ScreenUpdating = False
+    Set wb = OpenWb(txtSrc.Text, opened)
+    For Each ws In wb.Worksheets
+        cboSheet.AddItem ws.Name
+    Next ws
+    If opened Then wb.Close SaveChanges:=False
+    Application.ScreenUpdating = True
+    loading = oldLoading
+    Exit Sub
+EH:
+    Application.ScreenUpdating = True
+    loading = oldLoading
+    ShowMsg J("51FA 8377 4E0D 53EF 4E00 89A7 3092 958B 3051 307E 305B 3093 003A 0020") & Err.Description, 2
+End Sub
+
+' ---------------- Nut tsukurinaosu: sao chep lai tu file goc ----------------
+Private Sub btnStart_Click()
+    Dim r As VbMsgBoxResult, ans As Integer
+    If cboSheet.ListIndex < 0 Then ShowMsg J("30B7 30FC 30C8 FF08 65E5 4ED8 FF09 3092 9078 629E 3057 3066 304F 3060 3055 3044 3002"), 2: Exit Sub
+    If Not SheetExists(ThisWorkbook, cboSheet.Value) Then
+        StartSheet cboSheet.Value, 0
+        Exit Sub
+    End If
+    r = MsgBox(J("30B7 30FC 30C8 300C") & cboSheet.Value & J("300D 3092 5143 30D5 30A1 30A4 30EB 304B 3089 53D6 308A 76F4 3057 307E 3059 3002") & vbLf & vbLf & _
+               J("306F 3044 3000 FF1D 0020 66F4 65B0 FF08 8AAD 53D6 6E08 307F 306E 30ED 30C3 30C8 306F 6B8B 3057 3066 3001 65B0 3057 3044 30C7 30FC 30BF 306B 518D 8A18 5165 FF09") & vbLf & _
+               J("3044 3044 3048 0020 FF1D 0020 5168 90E8 3084 308A 76F4 3059 FF08 3053 306E 30B7 30FC 30C8 306E 8AAD 53D6 8A18 9332 3068 300C 6E08 300D 3082 6D88 53BB FF09") & vbLf & _
+               J("30AD 30E3 30F3 30BB 30EB 0020 FF1D 0020 4F55 3082 3057 306A 3044"), vbYesNoCancel + vbQuestion, J("5143 304B 3089 66F4 65B0 30FB 4F5C 308A 76F4 3059"))
+    If r = vbCancel Then FocusQR: Exit Sub
+    If r = vbYes Then ans = 1 Else ans = 2
+    StartSheet cboSheet.Value, ans
+End Sub
+
+' ---------------- Bat dau doc 1 sheet ngay ----------------
+' mode: 0 = binh thuong (co ban sao thi ghi tiep), 1 = cap nhat tu goc giu lot, 2 = lam lai tu dau
+Private Sub StartSheet(ByVal nm As String, ByVal mode As Integer)
+    Dim newName As String, i As Long, recopy As Boolean, rep As String
+    Dim wbS As Workbook, opened As Boolean, e As String, r As Long, nd As Long
+    recopy = (mode > 0)
+
+    txtQR.Enabled = False
+    If Not FileExists(txtSrc.Text) And (recopy Or Not SheetExists(ThisWorkbook, nm)) Then
+        ShowMsg J("51FA 8377 4E0D 53EF 4E00 89A7 306E 30D5 30A1 30A4 30EB 304C 898B 3064 304B 308A 307E 305B 3093 3002 300C 53C2 7167 002E 002E 002E 300D 3067 9078 629E 3057 3066 304F 3060 3055 3044 3002"), 2: Exit Sub
+    End If
+    If nm = DEF_SHEET() Or nm = LOG_SHEET() Then ShowMsg J("3053 306E 30B7 30FC 30C8 540D 306F 4F7F 7528 3067 304D 307E 305B 3093 3002"), 2: Exit Sub
+
+    ShowMsg J("4E0D 826F 54C1 30EA 30B9 30C8 3092 8AAD 307F 8FBC 3093 3067 3044 307E 3059 002E 002E 002E"), 0
+    DoEvents
+    Set defects = CreateObject("Scripting.Dictionary")
+    e = LoadDefectsFromSheet(defects, wsD, cDone, nd)
+    If e <> "" Then ShowMsg e, 2: Exit Sub
+    Set wsL = GetLogSheet()
+
+    Set wsT = Nothing
+    If SheetExists(ThisWorkbook, nm) Then
+        If recopy Then
+            If mode = 2 Then ClearLogForSheet nm Else DropOrigEntries nm
+            Application.DisplayAlerts = False
+            ThisWorkbook.Worksheets(nm).Delete
+            Application.DisplayAlerts = True
+        Else
+            Set wsT = ThisWorkbook.Worksheets(nm)
+        End If
+    End If
+
+    If wsT Is Nothing Then
+        On Error GoTo EH
+        Application.ScreenUpdating = False
+        Application.DisplayAlerts = False
+        Set wbS = OpenWb(txtSrc.Text, opened)
+        wbS.Worksheets(nm).Copy Before:=ThisWorkbook.Sheets(1)
+        Set wsT = ThisWorkbook.Sheets(1)
+        If opened Then wbS.Close SaveChanges:=False
+        Application.DisplayAlerts = True
+        Application.ScreenUpdating = True
+        On Error GoTo 0
+        newName = Left(nm, 31)
+        i = 1
+        Do While SheetExists(ThisWorkbook, newName) And StrComp(newName, wsT.Name, vbTextCompare) <> 0
+            i = i + 1
+            newName = Left(nm, 28) & "_" & i
+        Loop
+        wsT.Name = newName
+    End If
+    AddReturnButton wsT
+
+    ' tim dong tieu de trong ban sao
+    tHr = 0
+    For r = 1 To HEADER_SEARCH_ROWS
+        If FindColInRow(wsT, J("54C1 76EE"), r, True) > 0 And FindColInRow(wsT, J("5BF8 6CD5"), r, False) > 0 _
+           And FindColInRow(wsT, J("51FA 8377 3059 308B 30ED 30C3 30C8"), r, False) > 0 Then
+            tHr = r
+            Exit For
+        End If
+    Next r
+    If tHr = 0 Then
+        ShowMsg J("30B7 30FC 30C8 300C") & nm & J("300D 306B 898B 51FA 3057 FF08 54C1 76EE 30FB 5BF8 6CD5 30FB 51FA 8377 3059 308B 30ED 30C3 30C8 FF09 304C 3042 308A 307E 305B 3093 3002"), 2
+        Set wsT = Nothing
+        Exit Sub
+    End If
+    cHin = FindColInRow(wsT, J("54C1 76EE"), tHr, True)
+    cSun = FindColInRow(wsT, J("5BF8 6CD5"), tHr, False)
+    cLot = FindColInRow(wsT, J("51FA 8377 3059 308B 30ED 30C3 30C8"), tHr, False)
+    cShip = FindColInRow(wsT, J("51FA 8377 65E5"), tHr, True)
+    cBag = FindColInRow(wsT, J("888B 306E 7A2E 985E"), tHr, False)
+    cDen = FindColInRow(wsT, J("7968 756A"), tHr, True)
+    cGyo = FindColInRow(wsT, J("884C 756A"), tHr, True)
+    cKyaku = FindColInRow(wsT, J("5BA2 5148"), tHr, True)
+    cQty = FindColInRow(wsT, J("6570 91CF"), tHr, True)
+
+    lastData = tHr
+    Do While N(wsT.Cells(lastData + 1, cHin).Value) <> ""
+        lastData = lastData + 1
+    Loop
+
+    If mode = 1 Then RemapLog nm
+    LoadLogDicts
+    If mode = 1 Then rep = ReplaceLots(nm)
+    nOK = 0: nNG = 0: nNone = 0: nDup = 0: buf = ""
+    Set session = New Collection
+    ShowSession
+    lblTarget.Caption = J("30B3 30D4 30FC 5148 003A 0020 30B7 30FC 30C8 300C") & wsT.Name & J("300D FF08") & (lastData - tHr) & J("884C FF09")
+    If AUTO_SAVE Then SaveTool
+    UpdateDefInfo
+    txtQR.Enabled = True
+    SaveSetting "QRKiemTra", "Cfg", "LastSheet", nm
+    If rep <> "" Then
+        ShowMsg rep, IIf(InStr(rep, J("203B")) > 0, 2, 1)
+    Else
+        ShowMsg J("30B7 30FC 30C8 300C") & wsT.Name & J("300D 306B 8A18 5165 3057 307E 3059 3002 0051 0052 3092 8AAD 307F 53D6 3063 3066 304F 3060 3055 3044 3002 FF08 4E0D 826F 54C1 0020") & defects.Count & J("4EF6 3001 8AAD 53D6 6E08 307F 0020") & logDict.Count & J("4EF6 FF09"), 1
+    End If
+    UpdateCount
+    FocusQR
+    Exit Sub
+EH:
+    Application.DisplayAlerts = True
+    Application.ScreenUpdating = True
+    ShowMsg J("30B7 30FC 30C8 306E 30B3 30D4 30FC 3067 30A8 30E9 30FC 003A 0020") & Err.Description, 2
+End Sub
+
+' ---------------- Ghi chep (sheet yomitori kiroku) ----------------
+Private Sub LoadLogDicts()
+    Dim r As Long, sk As String, k As String
+    Set logDict = CreateObject("Scripting.Dictionary")
+    Set origDict = CreateObject("Scripting.Dictionary")
+    Set cntDict = CreateObject("Scripting.Dictionary")
+    For r = 2 To LastRow(wsL)
+        sk = CellText(wsL.Cells(r, 2)) & "|" & CellText(wsL.Cells(r, 3))
+        If CellText(wsL.Cells(r, 1)) = KIND_READ() Then
+            k = CellText(wsL.Cells(r, 11))
+            If Not logDict.Exists(k) Then logDict.Add k, r
+            cntDict(sk) = cntDict(sk) + 1
+        ElseIf CellText(wsL.Cells(r, 1)) = KIND_ORIG() Then
+            origDict(sk) = CellText(wsL.Cells(r, 12))
+        End If
+    Next r
+End Sub
+
+' Xoa ghi chep cua 1 sheet va bo sumi / hien lai dong trong furyohin list
+Private Sub ClearLogForSheet(ByVal nm As String)
+    Dim r As Long, k As String, tmp As Variant
+    Application.ScreenUpdating = False
+    For r = LastRow(wsL) To 2 Step -1
+        If CellText(wsL.Cells(r, 2)) = nm Then
+            If CellText(wsL.Cells(r, 1)) = KIND_READ() Then
+                k = CellText(wsL.Cells(r, 11))
+                If defects.Exists(k) Then
+                    tmp = defects(k)
+                    wsD.Cells(CLng(tmp(2)), cDone).ClearContents
+                    wsD.Rows(CLng(tmp(2))).Hidden = False
+                End If
+            End If
+            wsL.Rows(r).Delete
+        End If
+    Next r
+    Application.ScreenUpdating = True
+End Sub
+
+Private Function WriteLog(ByVal kind As String, ByVal r As Long, ByVal lot As String, ByVal bag As String, _
+                     ByVal z As String, ByVal d As String, ByVal k As String, ByVal orig As String) As Long
+    Dim n As Long
+    n = LastRow(wsL) + 1
+    wsL.Cells(n, 1).Value = kind
+    wsL.Cells(n, 2).Value = wsT.Name
+    wsL.Cells(n, 3).Value = CStr(r)
+    wsL.Cells(n, 4).Value = lot
+    wsL.Cells(n, 5).Value = bag
+    wsL.Cells(n, 6).Value = z
+    wsL.Cells(n, 7).Value = d
+    wsL.Cells(n, 8).Value = Format(Now, "yyyy/mm/dd hh:nn:ss")
+    If cDen > 0 Then wsL.Cells(n, 9).Value = CellText(wsT.Cells(r, cDen))
+    If cKyaku > 0 Then wsL.Cells(n, 10).Value = CellText(wsT.Cells(r, cKyaku))
+    wsL.Cells(n, 11).Value = k
+    wsL.Cells(n, 12).Value = orig
+    If CellText(wsL.Cells(1, 13)) = "" Then wsL.Cells(1, 13).Value = J("884C 756A"): wsL.Columns(13).NumberFormat = "@"
+    If cGyo > 0 Then wsL.Cells(n, 13).Value = CellText(wsT.Cells(r, cGyo))
+    WriteLog = n
+End Function
+
+' Ghi lai o shukka suru lot = chu ghi san + cac lot da doc (da gop)
+Private Sub RebuildLotCell(ByVal r As Long)
+    Dim sk As String, i As Long, n As Long, lots() As String, bags() As String, s As String, orig As String
+    sk = wsT.Name & "|" & CStr(r)
+    n = 0
+    ReDim lots(1 To LastRow(wsL) + 1): ReDim bags(1 To LastRow(wsL) + 1)
+    For i = 2 To LastRow(wsL)
+        If CellText(wsL.Cells(i, 1)) = KIND_READ() And CellText(wsL.Cells(i, 2)) = wsT.Name _
+           And CellText(wsL.Cells(i, 3)) = CStr(r) Then
+            n = n + 1
+            lots(n) = CellText(wsL.Cells(i, 4))
+            bags(n) = CellText(wsL.Cells(i, 5))
+        End If
+    Next i
+    s = CompressLots(lots, bags, n)
+    If origDict.Exists(sk) Then orig = origDict(sk)
+    If orig <> "" And s <> "" Then s = orig & J("3001") & s Else s = orig & s
+    wsT.Cells(r, cLot).NumberFormat = "@"
+    wsT.Cells(r, cLot).Value = s
+End Sub
+
+' ---------------- Tim dong de ghi ----------------
+' Cac dong cung ??/?? chua co ??? (tu tren xuong)
+Private Sub GetCands(ByVal z As String, ByVal d As String, ByVal hinban As String, cand() As Long, ByRef nCand As Long, ByRef nShipped As Long)
+    Dim r As Long
+    nCand = 0: nShipped = 0
+    ReDim cand(1 To lastData - tHr + 1)
+    For r = tHr + 1 To lastData
+        If HinmokuMatch(wsT.Cells(r, cHin).Value, hinban, z) And NS(wsT.Cells(r, cSun).Value) = NS(d) Then
+            If cShip > 0 And N(wsT.Cells(r, cShip).Value) <> "" Then
+                nShipped = nShipped + 1
+            Else
+                nCand = nCand + 1
+                cand(nCand) = r
+            End If
+        End If
+    Next r
+End Sub
+
+' So lot da co o dong r (ghi san + da quet)
+Private Function RowUsed(ByVal r As Long) As Long
+    Dim sk As String, orig As String
+    sk = wsT.Name & "|" & r
+    If origDict.Exists(sk) Then orig = origDict(sk) Else orig = CellText(wsT.Cells(r, cLot))
+    RowUsed = CountLots(orig)
+    If cntDict.Exists(sk) Then RowUsed = RowUsed + cntDict(sk)
+End Function
+
+' suryo cua dong r (-1 = khong gioi han)
+Private Function RowQty(ByVal r As Long) As Long
+    RowQty = -1
+    If cQty > 0 Then
+        If IsNumeric(wsT.Cells(r, cQty).Value) And CellText(wsT.Cells(r, cQty)) <> "" Then RowQty = CLng(wsT.Cells(r, cQty).Value)
+    End If
+End Function
+
+' Dong dau tien con cho (chua du suryo). 0 = het cho
+Private Function PickRow(cand() As Long, ByVal nCand As Long, ByRef usedPick As Long, ByRef qtyPick As Long) As Long
+    Dim i As Long, used As Long, qty As Long
+    For i = 1 To nCand
+        used = RowUsed(cand(i))
+        qty = RowQty(cand(i))
+        If qty <= 0 Or used < qty Then
+            PickRow = cand(i): usedPick = used: qtyPick = qty
+            Exit Function
+        End If
+    Next i
+End Function
+
+' Luu chu ghi san cua dong r truoc lan ghi dau tien
+Private Sub EnsureOrig(ByVal r As Long)
+    Dim sk As String, orig As String, lr As Long
+    sk = wsT.Name & "|" & r
+    If origDict.Exists(sk) Then Exit Sub
+    orig = CellText(wsT.Cells(r, cLot))
+    origDict.Add sk, orig
+    lr = WriteLog(KIND_ORIG(), r, "", "", "", "", "", orig)
+End Sub
+
+' ---------------- Cap nhat tu file goc, giu lai cac lot da doc ----------------
+' Buoc 1 (truoc khi xoa ban sao): bo cac dong "?" cua sheet nay
+Private Sub DropOrigEntries(ByVal nm As String)
+    Dim r As Long
+    For r = LastRow(wsL) To 2 Step -1
+        If CellText(wsL.Cells(r, 2)) = nm And CellText(wsL.Cells(r, 1)) = KIND_ORIG() Then wsL.Rows(r).Delete
+    Next r
+End Sub
+
+' Buoc 2 (sau khi sao chep moi): tim lai dong theo ?? + ??
+Private Sub RemapLog(ByVal nm As String)
+    Dim lr As Long, r As Long, den As String, gyo As String, found As Long
+    For lr = 2 To LastRow(wsL)
+        If CellText(wsL.Cells(lr, 1)) = KIND_READ() And CellText(wsL.Cells(lr, 2)) = nm Then
+            den = N(wsL.Cells(lr, 9).Value): gyo = N(wsL.Cells(lr, 13).Value)
+            found = 0
+            If den <> "" And cDen > 0 Then
+                For r = tHr + 1 To lastData
+                    If N(wsT.Cells(r, cDen).Value) = den Then
+                        If gyo <> "" And cGyo > 0 Then
+                            If N(wsT.Cells(r, cGyo).Value) = gyo Then found = r
+                        ElseIf HinmokuMatch(wsT.Cells(r, cHin).Value, "", CellText(wsL.Cells(lr, 6))) _
+                               And NS(wsT.Cells(r, cSun).Value) = NS(wsL.Cells(lr, 7).Value) Then
+                            found = r
+                        End If
+                    End If
+                    If found > 0 Then Exit For
+                Next r
+            End If
+            If found > 0 Then wsL.Cells(lr, 3).Value = CStr(found) Else wsL.Cells(lr, 3).Value = ""
+        End If
+    Next lr
+End Sub
+
+' Buoc 3: ghi lai cac o, dat lot chua co dong theo thu tu tren xuong
+Private Function ReplaceLots(ByVal nm As String) As String
+    Dim lr As Long, r As Long, rowSet As Object, k As String, info As Variant, hb As String
+    Dim cand() As Long, nCand As Long, nShipped As Long, pick As Long, u As Long, q As Long
+    Dim nKeep As Long, nMove As Long, nLost As Long, v As Variant, lostList As String, over As String
+
+    Set rowSet = CreateObject("Scripting.Dictionary")
+    ' luu chu ghi san cua cac dong da co lot
+    For lr = 2 To LastRow(wsL)
+        If CellText(wsL.Cells(lr, 1)) = KIND_READ() And CellText(wsL.Cells(lr, 2)) = nm And CellText(wsL.Cells(lr, 3)) <> "" Then
+            r = CLng(wsL.Cells(lr, 3).Value)
+            EnsureOrig r
+            rowSet(r) = True
+            nKeep = nKeep + 1
+        End If
+    Next lr
+    ' lot khong tim thay dong cu -> dat lai
+    For lr = 2 To LastRow(wsL)
+        If CellText(wsL.Cells(lr, 1)) = KIND_READ() And CellText(wsL.Cells(lr, 2)) = nm And CellText(wsL.Cells(lr, 3)) = "" Then
+            k = CellText(wsL.Cells(lr, 11))
+            hb = ""
+            If defects.Exists(k) Then info = defects(k): hb = CStr(info(0))
+            GetCands CellText(wsL.Cells(lr, 6)), CellText(wsL.Cells(lr, 7)), hb, cand, nCand, nShipped
+            pick = PickRow(cand, nCand, u, q)
+            If pick > 0 Then
+                EnsureOrig pick
+                wsL.Cells(lr, 3).Value = CStr(pick)
+                If cDen > 0 Then wsL.Cells(lr, 9).Value = CellText(wsT.Cells(pick, cDen))
+                If cGyo > 0 Then wsL.Cells(lr, 13).Value = CellText(wsT.Cells(pick, cGyo))
+                If cKyaku > 0 Then wsL.Cells(lr, 10).Value = CellText(wsT.Cells(pick, cKyaku))
+                cntDict(nm & "|" & pick) = cntDict(nm & "|" & pick) + 1
+                rowSet(pick) = True
+                nMove = nMove + 1
+            Else
+                nLost = nLost + 1
+                lostList = lostList & CellText(wsL.Cells(lr, 4)) & " "
+            End If
+        End If
+    Next lr
+    ' ghi lai o shukka suru lot + ????
+    For Each v In rowSet.Keys
+        RebuildLotCell CLng(v)
+        q = RowQty(CLng(v))
+        If q > 0 And RowUsed(CLng(v)) > q Then over = over & v & J("884C 76EE 0020")
+    Next v
+    For lr = 2 To LastRow(wsL)
+        If CellText(wsL.Cells(lr, 1)) = KIND_READ() And CellText(wsL.Cells(lr, 2)) = nm And CellText(wsL.Cells(lr, 3)) <> "" Then
+            If FILL_BAG And cBag > 0 Then AddBag wsT.Cells(CLng(wsL.Cells(lr, 3).Value), cBag), CellText(wsL.Cells(lr, 5))
+        End If
+    Next lr
+
+    ReplaceLots = J("5143 30D5 30A1 30A4 30EB 304B 3089 66F4 65B0 3057 307E 3057 305F 3002 8AAD 53D6 6E08 307F 30ED 30C3 30C8 003A 0020 540C 3058 884C 0020") & nKeep & J("4EF6 3001 5225 306E 884C 3078 0020") & nMove & J("4EF6")
+    If nLost > 0 Then ReplaceLots = ReplaceLots & vbLf & J("203B 0020 8A18 5165 5148 306E 884C 304C 306A 3044 30ED 30C3 30C8 0020") & nLost & J("4EF6 FF08 8AAD 53D6 8A18 9332 306B 306F 6B8B 3063 3066 3044 307E 3059 FF09 003A 0020") & lostList
+    If over <> "" Then ReplaceLots = ReplaceLots & vbLf & J("203B 0020 6570 91CF 3092 8D85 3048 3066 3044 308B 884C 003A 0020") & over
+End Function
+
+' ---------------- Quet QR ----------------
+Private Sub txtQR_KeyDown(ByVal KeyCode As MSForms.ReturnInteger, ByVal Shift As Integer)
+    Dim s As String, z As String, d As String, lot As String
+    If KeyCode <> vbKeyReturn Then Exit Sub
+    KeyCode = 0
+    s = txtQR.Text
+    txtQR.Text = ""
+
+    If Trim(s) = "" Then
+        If buf <> "" Then buf = "": ShowMsg J("5F85 6A5F 4E2D 306E 0051 0052 30C7 30FC 30BF 3092 6D88 53BB 3057 307E 3057 305F 3002"), 0
+        Exit Sub
+    End If
+
+    If SplitQR(s, z, d, lot) Then
+        buf = ""
+    ElseIf buf <> "" And SplitQR(buf & vbLf & s, z, d, lot) Then
+        buf = ""
+    Else
+        ' QR co xuong dong: cho phan tiep theo
+        If buf = "" Then buf = s Else buf = buf & vbLf & s
+        ShowMsg J("0051 0052 306E 7D9A 304D 3092 5F85 3063 3066 3044 307E 3059 002E 002E 002E 0020 0020 FF08") & Replace(buf, vbLf, " / ") & J("FF09"), 0
+        Exit Sub
+    End If
+
+    ProcessScan z, d, lot
+    UpdateCount
+    FocusQR
+End Sub
+
+Private Sub ProcessScan(ByVal z As String, ByVal d As String, ByVal lot As String)
+    Dim info As Variant, k As String, r As Long, i As Long, sk As String
+    Dim cand() As Long, nCand As Long, nShipped As Long, pick As Long
+    Dim kyaku As String, den As String, bag As String, orig As String
+    Dim usedPick As Long, qtyPick As Long, lr As Long
+
+    k = MakeKey(z, d, lot)
+    If Not defects.Exists(k) Then
+        nNG = nNG + 1
+        ShowMsg J("4E0D 826F 54C1 30EA 30B9 30C8 306B 3042 308A 307E 305B 3093 0020 2192 0020 8A18 5165 3057 307E 305B 3093 3002") & vbLf & Desc(z, d, lot), 2
+        Exit Sub
+    End If
+
+    ' chan trung: da doc o sheet nay hoac sheet truoc
+    If logDict.Exists(k) Then
+        nDup = nDup + 1
+        lr = CLng(logDict(k))
+        ShowMsg J("65E2 306B 8AAD 53D6 6E08 307F 3067 3059 FF01 3000 30ED 30C3 30C8 0020") & lot & vbLf & _
+                J("65E5 4ED8 30B7 30FC 30C8 300C") & CellText(wsL.Cells(lr, 2)) & J("300D 3000") & CellText(wsL.Cells(lr, 3)) & J("884C 76EE 3000 7968 756A 0020") & _
+                CellText(wsL.Cells(lr, 9)) & J("0020 002F 0020 884C 756A 0020") & CellText(wsL.Cells(lr, 13)) & vbLf & _
+                J("5BA2 5148 003A 0020") & CellText(wsL.Cells(lr, 10)) & J("3000 888B 003A 0020") & CellText(wsL.Cells(lr, 5)) & _
+                J("3000 8AAD 53D6 65E5 6642 003A 0020") & CellText(wsL.Cells(lr, 8)), 2
+        Exit Sub
+    End If
+
+    info = defects(k)
+    GetCands z, d, CStr(info(0)), cand, nCand, nShipped
+
+    If nCand = 0 Then
+        nNone = nNone + 1
+        If nShipped > 0 Then
+            ShowMsg J("51FA 8377 65E5 304C 5165 529B 6E08 307F FF08 51FA 8377 004F 004B FF09 306E 305F 3081 8A18 5165 3057 307E 305B 3093 3002") & vbLf & Desc(z, d, lot), 2
+        Else
+            ShowMsg J("3053 306E 30B7 30FC 30C8 306B 8A72 5F53 3059 308B 54C1 76EE 30FB 5BF8 6CD5 306E 884C 304C 3042 308A 307E 305B 3093 3002") & vbLf & Desc(z, d, lot), 2
+        End If
+        Exit Sub
+    End If
+
+    ' lot da ghi san trong file goc?
+    For i = 1 To nCand
+        sk = wsT.Name & "|" & cand(i)
+        If origDict.Exists(sk) Then orig = origDict(sk) Else orig = CellText(wsT.Cells(cand(i), cLot))
+        If LotInText(orig, lot) Then
+            nDup = nDup + 1
+            MarkDone wsD, CLng(info(2)), cDone
+            ShowMsg J("65E2 306B 8A18 8F09 6E08 307F 3067 3059 FF01 FF08 5143 30D5 30A1 30A4 30EB 306B 6700 521D 304B 3089 8A18 8F09 FF09 3000 30ED 30C3 30C8 0020") & lot & vbLf & _
+                    J("65E5 4ED8 30B7 30FC 30C8 300C") & wsT.Name & J("300D 3000") & cand(i) & J("884C 76EE 3000") & RowDesc(cand(i)), 2
+            If AUTO_SAVE Then SaveTool
+            Exit Sub
+        End If
+    Next i
+
+    ' ghi tu tren xuong: dong dau tien chua du suryo
+    pick = PickRow(cand, nCand, usedPick, qtyPick)
+
+    If pick = 0 Then
+        nNone = nNone + 1
+        ShowMsg J("8A72 5F53 3059 308B 884C FF08") & nCand & J("884C FF09 306F 3059 3079 3066 6570 91CF 5206 306E 30ED 30C3 30C8 304C 8A18 5165 6E08 307F 3067 3059 3002 3053 308C 4EE5 4E0A 8A18 5165 3067 304D 307E 305B 3093 3002") & vbLf & Desc(z, d, lot), 2
+        Exit Sub
+    End If
+
+    ' ghi
+    sk = wsT.Name & "|" & pick
+    EnsureOrig pick
+    bag = BagName(info(1))
+    lr = WriteLog(KIND_READ(), pick, lot, bag, z, d, k, "")
+    cntDict(sk) = cntDict(sk) + 1
+    logDict.Add k, lr
+    RebuildLotCell pick
+    If FILL_BAG And cBag > 0 Then AddBag wsT.Cells(pick, cBag), bag
+    MarkDone wsD, CLng(info(2)), cDone
+
+    If cKyaku > 0 Then kyaku = CellText(wsT.Cells(pick, cKyaku))
+    If cDen > 0 Then den = CellText(wsT.Cells(pick, cDen))
+    nOK = nOK + 1
+    AddSession Array(Format(Now, "hh:nn:ss"), z, d, lot, bag, wsT.Name, CStr(pick), den, kyaku)
+    If qtyPick > 0 Then
+        ShowMsg J("004F 004B FF1A") & pick & J("884C 76EE 306B 8A18 5165 3057 307E 3057 305F FF08") & kyaku & J("FF09 3000 6570 91CF 0020") & (usedPick + 1) & "/" & qtyPick & vbLf & _
+                Desc(z, d, lot) & J("3000 888B 003A 0020") & bag, 1
+    Else
+        ShowMsg J("004F 004B FF1A") & pick & J("884C 76EE 306B 8A18 5165 3057 307E 3057 305F FF08") & kyaku & J("FF09") & vbLf & Desc(z, d, lot) & J("3000 888B 003A 0020") & bag, 1
+    End If
+    If AUTO_SAVE Then SaveTool
+End Sub
+
+' ---------------- Listbox ----------------
+Private Sub ShowFilter(ByVal vis As Boolean)
+    lblZ.Visible = vis: cboZ.Visible = vis
+    lblS.Visible = vis: cboS.Visible = vis
+    btnSearch.Visible = vis
+End Sub
+
+Private Sub ResetList()
+    Dim i As Long
+    lstLog.Clear
+    For i = 0 To 8
+        colW(i) = 0
+    Next i
+    lstLog.AddItem ""
+    SetRow 0, Array(J("6642 523B"), J("5C5E 6027"), J("5BF8 6CD5"), J("30ED 30C3 30C8 756A 53F7"), J("888B"), J("30B7 30FC 30C8"), J("884C"), J("7968 756A"), J("5BA2 5148"))
+End Sub
+
+Private Sub SetRow(ByVal idx As Long, v As Variant)
+    Dim i As Long, w As Single, s As String, changed As Boolean
+    For i = 0 To 8
+        s = CStr(v(i))
+        lstLog.List(idx, i) = s
+        w = TextWidthPt(s, LIST_FONT_SIZE) + 14
+        If w > colW(i) Then colW(i) = w: changed = True
+    Next i
+    If changed Then
+        s = ""
+        For i = 0 To 8
+            s = s & IIf(i > 0, ";", "") & Format(colW(i), "0") & " pt"
+        Next i
+        lstLog.ColumnWidths = s
+    End If
+End Sub
+
+' Danh sach lan doc nay (moi nhat o tren)
+Private Sub ShowSession()
+    Dim i As Long
+    listMode = 0
+    ShowFilter False
+    ResetList
+    For i = session.Count To 1 Step -1
+        lstLog.AddItem ""
+        SetRow lstLog.ListCount - 1, session(i)
+    Next i
+    lblListTitle.Caption = J("4ECA 56DE 306E 8AAD 53D6 FF08 8A18 5165 004F 004B 306E 307F FF09 003A 0020") & session.Count & J("4EF6")
+End Sub
+
+Private Sub AddSession(v As Variant)
+    session.Add v
+    If listMode = 0 Then
+        lstLog.AddItem "", 1
+        SetRow 1, v
+        lblListTitle.Caption = J("4ECA 56DE 306E 8AAD 53D6 FF08 8A18 5165 004F 004B 306E 307F FF09 003A 0020") & session.Count & J("4EF6")
+    End If
+End Sub
+
+Private Sub btnSession_Click()
+    ShowSession
+    FocusQR
+End Sub
+
+' Nut nyuryoku-zumi: hien thanh chon zokusei / size
+Private Sub btnDoneList_Click()
+    Dim lg As Worksheet, r As Long, d As Object, v As Variant
+    If Not SheetExists(ThisWorkbook, LOG_SHEET()) Then
+        ShowMsg J("307E 3060 8AAD 53D6 8A18 9332 304C 3042 308A 307E 305B 3093 3002"), 0
+        Exit Sub
+    End If
+    Set lg = ThisWorkbook.Worksheets(LOG_SHEET())
+    Set d = CreateObject("Scripting.Dictionary")
+    For r = 2 To LastRow(lg)
+        If CellText(lg.Cells(r, 1)) = KIND_READ() Then
+            If Not d.Exists(NZ(lg.Cells(r, 6).Value)) Then d.Add NZ(lg.Cells(r, 6).Value), CellText(lg.Cells(r, 6))
+        End If
+    Next r
+    listMode = 1
+    ShowFilter True
+    cboZ.Clear
+    cboZ.AddItem J("FF08 3059 3079 3066 FF09")
+    For Each v In d.Items
+        cboZ.AddItem v
+    Next v
+    cboZ.ListIndex = 0
+    DoSearch
+    FocusQR
+End Sub
+
+' Doi zokusei -> nap lai danh sach size
+Private Sub cboZ_Change()
+    Dim lg As Worksheet, r As Long, d As Object, v As Variant, zSel As String
+    cboS.Clear
+    cboS.AddItem J("FF08 3059 3079 3066 FF09")
+    If cboZ.ListIndex < 0 Then Exit Sub
+    If Not SheetExists(ThisWorkbook, LOG_SHEET()) Then cboS.ListIndex = 0: Exit Sub
+    If cboZ.ListIndex > 0 Then zSel = NZ(cboZ.Value)
+    Set lg = ThisWorkbook.Worksheets(LOG_SHEET())
+    Set d = CreateObject("Scripting.Dictionary")
+    For r = 2 To LastRow(lg)
+        If CellText(lg.Cells(r, 1)) = KIND_READ() Then
+            If zSel = "" Or NZ(lg.Cells(r, 6).Value) = zSel Then
+                If Not d.Exists(NS(lg.Cells(r, 7).Value)) Then d.Add NS(lg.Cells(r, 7).Value), CellText(lg.Cells(r, 7))
+            End If
+        End If
+    Next r
+    For Each v In d.Items
+        cboS.AddItem v
+    Next v
+    cboS.ListIndex = 0
+End Sub
+
+Private Sub btnSearch_Click()
+    DoSearch
+    FocusQR
+End Sub
+
+' Tim trong yomitori kiroku (tat ca cac sheet), moi nhat o tren
+Private Sub DoSearch()
+    Dim lg As Worksheet, r As Long, zSel As String, sSel As String, n As Long, t As String
+    If Not SheetExists(ThisWorkbook, LOG_SHEET()) Then Exit Sub
+    Set lg = ThisWorkbook.Worksheets(LOG_SHEET())
+    If cboZ.ListIndex > 0 Then zSel = NZ(cboZ.Value)
+    If cboS.ListIndex > 0 Then sSel = NS(cboS.Value)
+    ResetList
+    For r = LastRow(lg) To 2 Step -1
+        If CellText(lg.Cells(r, 1)) = KIND_READ() Then
+            If (zSel = "" Or NZ(lg.Cells(r, 6).Value) = zSel) And (sSel = "" Or NS(lg.Cells(r, 7).Value) = sSel) Then
+                t = CellText(lg.Cells(r, 8))
+                If Len(t) >= 16 Then t = Mid(t, 6, 11)
+                lstLog.AddItem ""
+                SetRow lstLog.ListCount - 1, Array(t, CellText(lg.Cells(r, 6)), CellText(lg.Cells(r, 7)), _
+                       CellText(lg.Cells(r, 4)), CellText(lg.Cells(r, 5)), CellText(lg.Cells(r, 2)), _
+                       CellText(lg.Cells(r, 3)), CellText(lg.Cells(r, 9)), CellText(lg.Cells(r, 10)))
+                n = n + 1
+            End If
+        End If
+    Next r
+    lblListTitle.Caption = J("5165 529B 6E08 307F 4E00 89A7 FF08 5168 30B7 30FC 30C8 FF09 003A 0020") & n & J("4EF6")
+End Sub
+
+' ---------------- Tien ich ----------------
+' kind: 0 = thong tin, 1 = OK (xanh), 2 = loi (do)
+Private Sub ShowMsg(ByVal s As String, ByVal kind As Integer)
+    lblMsg.Caption = s
+    Select Case kind
+        Case 1
+            lblMsg.ForeColor = RGB(0, 110, 0): lblMsg.BackColor = RGB(215, 250, 215)
+        Case 2
+            lblMsg.ForeColor = RGB(190, 0, 0): lblMsg.BackColor = RGB(255, 220, 220)
+            Beep
+        Case Else
+            lblMsg.ForeColor = RGB(60, 60, 60): lblMsg.BackColor = RGB(240, 240, 240)
+    End Select
+End Sub
+
+Private Sub UpdateCount()
+    lblCount.Caption = J("8A18 5165 003A 0020") & nOK & J("3000 FF5C 3000 4E0D 826F 54C1 5916 003A 0020") & nNG & _
+                       J("3000 FF5C 3000 5BFE 8C61 884C 306A 3057 30FB 51FA 8377 6E08 30FB 6570 91CF 8D85 904E 003A 0020") & nNone & J("3000 FF5C 3000 91CD 8907 003A 0020") & nDup
+End Sub
+
+Private Function RowDesc(ByVal r As Long) As String
+    Dim s As String
+    If cDen > 0 Then s = s & J("7968 756A 0020") & CellText(wsT.Cells(r, cDen))
+    If cGyo > 0 Then s = s & J("0020 002F 0020 884C 756A 0020") & CellText(wsT.Cells(r, cGyo))
+    If cKyaku > 0 Then s = s & vbLf & J("5BA2 5148 003A 0020") & CellText(wsT.Cells(r, cKyaku))
+    RowDesc = s
+End Function
+
+Private Function Desc(ByVal z As String, ByVal d As String, ByVal lot As String) As String
+    Desc = J("5C5E 6027 003A 0020") & z & J("3000 5BF8 6CD5 003A 0020") & d & J("3000 30ED 30C3 30C8 756A 53F7 003A 0020") & lot
+End Function
+
+Private Sub SaveTool()
+    On Error Resume Next
+    Application.DisplayAlerts = False
+    ThisWorkbook.Save
+    Application.DisplayAlerts = True
+    If Err.Number <> 0 Then ShowMsg J("30C4 30FC 30EB 30D5 30A1 30A4 30EB 3092 4FDD 5B58 3067 304D 307E 305B 3093 003A 0020") & Err.Description, 2
+End Sub
+
+Private Sub btnClose_Click()
+    If AUTO_SAVE Then SaveTool
+    Unload Me
+End Sub
